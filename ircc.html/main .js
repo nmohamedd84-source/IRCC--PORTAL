@@ -1,0 +1,339 @@
+// ==========================================
+// ⚠️ PROVIDE YOUR LIVE SUPABASE CONFIG CORE ⚠️
+// ==========================================
+const SUPABASE_URL = "https://your-project-id.supabase.co"; 
+const SUPABASE_ANON_KEY = "your-anon-public-key-here";
+const supabase = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+let state = {
+  screen: 'login',
+  currentUser: null,
+  profileData: null,
+  adminTab: 'dashboard',
+  clientTab: 'files',
+  modal: null,
+  alert: null,
+  alertTimer: null,
+  dbUsers: [],
+  dbFiles: [],
+  filterStatus: 'all',
+  searchQ: ''
+};
+
+function showAlert(msg, type = 'success') {
+  if (state.alertTimer) clearTimeout(state.alertTimer);
+  state.alert = { msg, type };
+  state.alertTimer = setTimeout(() => { state.alert = null; render(); }, 4000);
+  render();
+}
+
+function fmtSize(bytes) { 
+  if (!bytes) return '0 B'; 
+  if (bytes < 1024) return bytes + ' B'; 
+  if (bytes < 1048576) return (bytes / 1024).toFixed(0) + ' KB'; 
+  return (bytes / 1048576).toFixed(1) + ' MB'; 
+}
+
+function initials(name) { 
+  return name ? name.split(' ').map(w => w[0]).slice(0, 2).join('').toUpperCase() : '??'; 
+}
+
+function fmtDate(d) { 
+  return d ? new Date(d).toLocaleDateString('en-CA', { year: 'numeric', month: 'short', day: 'numeric' }) : 'N/A'; 
+}
+
+async function checkSession() {
+  const { data: { session } } = await supabase.auth.getSession();
+  if (session) {
+    state.currentUser = session.user;
+    const { data: profile } = await supabase.from('profiles').select('*').eq('id', session.user.id).single();
+    state.profileData = profile;
+    state.screen = 'app';
+    await refreshData();
+  }
+  render();
+}
+
+async function refreshData() {
+  if (!state.profileData) return;
+  if (state.profileData.role === 'admin') {
+    const { data: users } = await supabase.from('profiles').select('*');
+    const { data: files } = await supabase.from('documents').select('*').order('uploaded_at', { ascending: false });
+    state.dbUsers = users || [];
+    state.dbFiles = files || [];
+  } else {
+    const { data: files } = await supabase.from('documents').select('*').eq('user_id', state.currentUser.id).order('uploaded_at', { ascending: false });
+    state.dbFiles = files || [];
+  }
+}
+
+function render() {
+  const app = document.getElementById('app');
+  if (state.screen === 'login') app.innerHTML = renderLogin();
+  else if (state.screen === 'register') app.innerHTML = renderRegister();
+  else if (state.profileData?.role === 'admin') app.innerHTML = renderAdmin();
+  else app.innerHTML = renderClient();
+  attachEvents();
+}
+
+function renderAlert() {
+  return state.alert ? `<div class="alert alert-${state.alert.type}">${state.alert.msg}</div>` : '';
+}
+
+function renderLogin() {
+  return `<div style="min-height:75vh;display:flex;align-items:center;justify-content:center;padding:1rem">
+  <div class="card" style="width:400px;border-top-color:var(--goc-red)">
+    <div style="text-align:center;margin-bottom:1.5rem">
+      <h1 style="font-size:22px;font-weight:700;color:var(--goc-dark-blue)">IRCC Document Portal</h1>
+      <p style="font-size:13px;color:var(--goc-text-light);margin-top:4px">Secure Client Access Framework</p>
+    </div>
+    ${renderAlert()}
+    <div style="display:flex;flex-direction:column;gap:14px">
+      <div><label class="label">Email address</label><input class="input" id="l-email" type="email" placeholder="name@domain.com"></div>
+      <div><label class="label">Password</label><input class="input" id="l-pass" type="password" placeholder="••••••••"></div>
+      <button class="btn btn-primary" id="do-login" style="width:100%;justify-content:center;height:40px;"><i class="ti ti-login"></i> Sign in</button>
+    </div>
+    <div style="margin-top:1.25rem;text-align:center;font-size:13px;">New applicant? <a id="go-register" href="#" style="color:var(--goc-red);text-decoration:none;font-weight:600">Register profile</a></div>
+  </div></div>`;
+}
+
+function renderRegister() {
+  return `<div style="min-height:75vh;display:flex;align-items:center;justify-content:center;padding:1rem">
+  <div class="card" style="width:420px;border-top-color:var(--goc-red)">
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:1.5rem">
+      <button class="btn btn-sm" id="go-login-back"><i class="ti ti-arrow-left"></i></button>
+      <h1 style="font-size:18px;font-weight:700;color:var(--goc-dark-blue)">Account Onboarding</h1>
+    </div>
+    ${renderAlert()}
+    <div style="display:flex;flex-direction:column;gap:14px">
+      <div><label class="label">Full Legal Name</label><input class="input" id="r-name" placeholder="As shown on identity cards"></div>
+      <div><label class="label">Email Address</label><input class="input" id="r-email" type="email" placeholder="name@domain.com"></div>
+      <div><label class="label">Choose Password</label><input class="input" id="r-pass" type="password" placeholder="Minimum 6 characters"></div>
+      <button class="btn btn-primary" id="do-register" style="width:100%;justify-content:center;height:40px;"><i class="ti ti-user-plus"></i> Initialize Account</button>
+    </div>
+  </div></div>`;
+}
+
+function renderAdmin() {
+  const tabs = { dashboard: 'Dashboard Overview', files: 'Document Operations', clients: 'Client Registry' };
+  return `<div style="display:flex;height:calc(100vh - 56px);overflow:hidden">
+    <div class="sidebar">
+      <div style="padding:10px 0;font-weight:700;border-bottom:1px solid var(--goc-light-blue);margin-bottom:15px;font-size:15px">IRCC Command Center</div>
+      ${Object.entries(tabs).map(([k,v])=>`<button class="nav-item ${state.adminTab===k?'active':''}" data-tab="${k}">${v}</button>`).join('')}
+      <div style="flex:1"></div>
+      <button class="nav-item" id="do-logout" style="color:#FFB6B6;"><i class="ti ti-logout"></i> Logout</button>
+    </div>
+    <div style="flex:1;display:flex;flex-direction:column;overflow:hidden">
+      <div class="topbar">
+        <h2 style="font-size:16px;font-weight:700;text-transform:capitalize;color:var(--goc-dark-blue)">${state.adminTab} Node</h2>
+        <div style="display:flex;align-items:center;gap:10px"><div class="avatar">${initials(state.profileData?.name)}</div></div>
+      </div>
+      <div style="flex:1;overflow-y:auto;padding:1.5rem">
+        ${renderAlert()}
+        ${state.adminTab==='dashboard'?renderAdminDashboard():state.adminTab==='files'?renderAdminFiles():renderAdminClients()}
+      </div>
+    </div>
+  </div>
+  ${state.modal?renderModal():''}`;
+}
+
+function renderAdminDashboard() {
+  return `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-bottom:1.5rem">
+    <div class="stat-card"><div class="stat-num">${state.dbFiles.length}</div><div class="stat-lbl">Documents Logged</div></div>
+    <div class="stat-card" style="border-left-color:var(--goc-red)"><div class="stat-num" style="color:var(--goc-red)">${state.dbFiles.filter(f=>f.status==='pending').length}</div><div class="stat-lbl">Pending Audit</div></div>
+    <div class="stat-card" style="border-left-color:#28A745"><div class="stat-num">${state.dbUsers.filter(u=>u.role==='client').length}</div><div class="stat-lbl">Registered Applicants</div></div>
+  </div>`;
+}
+
+function renderAdminFiles() {
+  let files = state.dbFiles;
+  if(state.filterStatus!=='all') files = files.filter(f=>f.status===state.filterStatus);
+  if(state.searchQ) files = files.filter(f=>f.name.toLowerCase().includes(state.searchQ.toLowerCase()));
+  return `<div class="card">
+    <div style="display:flex;gap:8px;margin-bottom:1.5rem">
+      <input class="input" id="file-search" placeholder="Search file text..." style="width:240px;margin:0" value="${state.searchQ}">
+      <select class="select" id="filter-status" style="width:160px;margin:0">
+        <option value="all">All Files</option>
+        <option value="pending">Pending</option>
+        <option value="approved">Approved</option>
+        <option value="rejected">Rejected</option>
+      </select>
+    </div>
+    ${files.map(f=>{
+      const owner = state.dbUsers.find(u=>u.id===f.user_id);
+      return `<div class="file-row">
+        <div style="flex:1">
+          <div style="font-weight:600;color:var(--goc-dark-blue)">${f.name}</div>
+          <div style="font-size:12px;color:var(--goc-text-light)">User: ${owner?.name || 'Unknown'} · Category: ${f.category} · Size: ${fmtSize(f.size)}</div>
+        </div>
+        <span class="badge badge-${f.status}">${f.status}</span>
+        <button class="btn btn-sm btn-primary" data-review="${f.id}">Audit Verification</button>
+        <button class="btn btn-sm" onclick="downloadFile('${f.file_path}', '${f.name}')"><i class="ti ti-download"></i></button>
+      </div>`;
+    }).join('')}
+  </div>`;
+}
+
+async function downloadFile(path, name) {
+  const { data, error } = await supabase.storage.from('ircc-documents').download(path);
+  if (error) return showAlert('Error executing binary read stream.', 'error');
+  const url = URL.createObjectURL(data);
+  const a = document.createElement('a'); a.href = url; a.download = name; a.click();
+}
+
+function renderAdminClients() {
+  const clients = state.dbUsers.filter(u=>u.role==='client');
+  return `<div class="card">
+    ${clients.map(c=>`<div class="file-row">
+      <div style="flex:1">
+        <div style="font-weight:700;color:var(--goc-dark-blue)">${c.name} (${c.email})</div>
+        <div style="margin-top:4px;font-size:13px">UCI Assigned Reference: <code>${c.uci}</code></div>
+        <div style="margin-top:10px;display:flex;gap:8px;max-width:420px">
+          <input class="input" id="uci-input-${c.id}" placeholder="Type 10-digit unique client ID" style="height:34px;margin:0">
+          <button class="btn btn-sm btn-primary" data-assign-uci="${c.id}">Commit Token</button>
+        </div>
+      </div>
+    </div>`).join('')}
+  </div>`;
+}
+
+function renderClient() {
+  return `<div style="max-width:860px;margin:2rem auto;padding:0 1rem">
+    <div class="card" style="display:flex;justify-content:between;align-items:center;background:#fff;margin-bottom:1.5rem;border-top-color:var(--goc-red)">
+      <div>
+        <h2 style="color:var(--goc-dark-blue)">Welcome, ${state.profileData?.name}</h2>
+        <div style="margin-top:4px;font-size:14px">Your Universal UCI Token: <code style="font-weight:bold;color:var(--goc-red)">${state.profileData?.uci}</code></div>
+      </div>
+      <button class="btn btn-danger btn-sm" id="do-logout" style="margin-left:auto">Sign out</button>
+    </div>
+    ${renderAlert()}
+    <div class="tab-bar">
+      <button class="tab ${state.clientTab==='files'?'active':''}" data-ctab="files">Your Secure Vault</button>
+      <button class="tab ${state.clientTab==='upload'?'active':''}" data-ctab="upload">File Transmittal Node</button>
+    </div>
+    ${state.clientTab==='files'? renderClientFiles() : renderClientUpload()}
+  </div>`;
+}
+
+function renderClientFiles() {
+  if(state.dbFiles.length===0) return `<div class="card" style="text-align:center;padding:3rem;color:var(--goc-text-light)">No files linked to this profile ledger.</div>`;
+  return `<div class="card">
+    ${state.dbFiles.map(f=>`<div class="file-row">
+      <div style="flex:1">
+        <div style="font-weight:600;color:var(--goc-dark-blue)">${f.name}</div>
+        <div style="font-size:12px;color:var(--goc-text-light)">Category: ${f.category} · Sent: ${fmtDate(f.uploaded_at)}</div>
+        ${f.note ? `<div style="color:var(--goc-red);font-size:12px;margin-top:4px;font-weight:600">Officer Assessment: "${f.note}"</div>` : ''}
+      </div>
+      <span class="badge badge-${f.status}">${f.status}</span>
+    </div>`).join('')}
+  </div>`;
+}
+
+function renderClientUpload() {
+  return `<div class="card" style="max-width:480px">
+    <div style="margin-bottom:12px">
+      <label class="label">Document Verification Type</label>
+      <select class="select" id="upload-cat">
+        <option value="Identity Documentation">Identity Card / Passport</option>
+        <option value="Financial Assets">Financial Portfolio Evidence</option>
+        <option value="Employment Ledger">Employment Status Verification</option>
+      </select>
+    </div>
+    <div style="margin-bottom:18px"><label class="label">Choose File</label><input type="file" id="file-input" class="input"></div>
+    <button class="btn btn-primary" id="do-upload" style="width:100%;justify-content:center"><i class="ti ti-cloud-upload"></i> Transmit Securely</button>
+  </div>`;
+}
+
+function renderModal() {
+  const f = state.dbFiles.find(x => x.id === state.modal.fileId);
+  return `<div class="modal-bg">
+    <div class="modal">
+      <h3 style="color:var(--goc-dark-blue)">Audit Verification Review</h3>
+      <div style="margin:14px 0">
+        <label class="label">Evaluation Action</label>
+        <select class="select" id="review-status">
+          <option value="approved">Approve and File Package</option>
+          <option value="rejected">Reject and Flag Discrepancy</option>
+        </select>
+      </div>
+      <div style="margin-bottom:16px"><label class="label">Directives / Processing Notes</label><textarea class="input" id="review-note" rows="3" placeholder="Provide context to the applicant..."></textarea></div>
+      <div style="display:flex;gap:8px;justify-content:end">
+        <button class="btn" onclick="state.modal=null;render();">Cancel</button>
+        <button class="btn btn-primary" id="save-review" data-fid="${f.id}">Commit Assessment</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function attachEvents() {
+  document.getElementById('do-login')?.addEventListener('click', async () => {
+    const email = document.getElementById('l-email').value.trim();
+    const password = document.getElementById('l-pass').value;
+    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error) return showAlert(error.message, 'error');
+    await checkSession();
+  });
+
+  document.getElementById('go-register')?.addEventListener('click', () => { state.screen = 'register'; render(); });
+  document.getElementById('go-login-back')?.addEventListener('click', () => { state.screen = 'login'; render(); });
+
+  document.getElementById('do-register')?.addEventListener('click', async () => {
+    const name = document.getElementById('r-name').value.trim();
+    const email = document.getElementById('r-email').value.trim();
+    const password = document.getElementById('r-pass').value;
+    if(!name || !email || !password) return showAlert("All form inputs are critical.", "error");
+    
+    const { data: authData, error: authError } = await supabase.auth.signUp({ email, password });
+    if (authError) return showAlert(authError.message, 'error');
+
+    if (authData.user) {
+      await supabase.from('profiles').insert([{ id: authData.user.id, name, email }]);
+      showAlert('Account initialized successfully inside secure boundary.'); 
+      state.screen = 'login'; 
+      render();
+    }
+  });
+
+  document.getElementById('do-logout')?.addEventListener('click', async () => {
+    await supabase.auth.signOut(); state.currentUser = null; state.profileData = null; state.screen = 'login'; render();
+  });
+
+  document.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => { state.adminTab = b.dataset.tab; render(); }));
+  document.querySelectorAll('[data-ctab]').forEach(b => b.addEventListener('click', () => { state.clientTab = b.dataset.ctab; render(); }));
+  document.getElementById('filter-status')?.addEventListener('change', e => { state.filterStatus = e.target.value; render(); });
+  document.getElementById('file-search')?.addEventListener('input', e => { state.searchQ = e.target.value; render(); });
+  document.querySelectorAll('[data-review]').forEach(b => b.addEventListener('click', () => { state.modal = { fileId: parseInt(b.dataset.review) }; render(); }));
+
+  document.getElementById('save-review')?.addEventListener('click', async (e) => {
+    const fid = parseInt(e.target.dataset.fid);
+    const status = document.getElementById('review-status').value;
+    const note = document.getElementById('review-note').value.trim();
+    await supabase.from('documents').update({ status, note }).eq('id', fid);
+    state.modal = null; await refreshData(); showAlert('Assessment signature saved.');
+  });
+
+  document.querySelectorAll('[data-assign-uci]').forEach(b => {
+    b.addEventListener('click', async () => {
+      const uid = b.dataset.assignUci;
+      const uci = document.getElementById(`uci-input-${uid}`).value.trim();
+      await supabase.from('profiles').update({ uci }).eq('id', uid);
+      await refreshData(); showAlert('UCI Ledger assigned.');
+    });
+  });
+
+  document.getElementById('do-upload')?.addEventListener('click', async () => {
+    const fileInp = document.getElementById('file-input');
+    const cat = document.getElementById('upload-cat').value;
+    const file = fileInp.files[0];
+    if (!file) return showAlert('Target object route target selection empty.', 'error');
+
+    const path = `${state.currentUser.id}/${Date.now()}_${file.name}`;
+    const { error: uploadError } = await supabase.storage.from('ircc-documents').upload(path, file);
+    if (uploadError) return showAlert(uploadError.message, 'error');
+
+    await supabase.from('documents').insert([{ user_id: state.currentUser.id, name: file.name, category: cat, size: file.size, file_path: path }]);
+    await refreshData(); state.clientTab = 'files'; showAlert('Payload channel safely transmitted.');
+  });
+}
+
+checkSession();
